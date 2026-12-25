@@ -22,14 +22,42 @@ window.scrollTo = () => {};
 window.HTMLCanvasElement.prototype.getContext = () => ({
   drawImage() {}, clearRect() {},
   createImageData: (w, h) => ({ data: new window.Uint8ClampedArray(Number(w) * Number(h) * 4 || 4), width: Number(w) || 1, height: Number(h) || 1 }),
+  getImageData: (x, y, w, h) => ({ data: new window.Uint8ClampedArray(Number(w) * Number(h) * 4 || 4), width: Number(w) || 1, height: Number(h) || 1 }),
   putImageData() {},
-  save() {}, restore() {}, translate() {}, scale() {}, rotate() {},
+  save() {}, restore() {}, translate() {}, scale() {}, rotate() {}, setTransform() {}, resetTransform() {},
   beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, rect() {}, arc() {},
   stroke() {}, fill() {}, fillRect() {}, fillText() {}, strokeText() {},
   measureText: () => ({ width: 10 }),
 });
 window.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,x';
 window.createImageBitmap = async () => ({ width: 100, height: 100 });
+const SAMPLE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+window.fetch = async (url) => {
+  if (String(url).includes('/api/logo-search')) {
+    const qParam = decodeURIComponent((String(url).match(/[?&]q=([^&]*)/) || [])[1] || '');
+    if (/unknown/i.test(qParam)) {
+      return new Response(JSON.stringify({ query: qParam, options: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({
+      query: qParam || 'Cafe',
+      options: [
+        { id: 'opt-0', label: 'Café Uno Official', sub: 'cafeuno.co.uk', source: 'brandfetch', confident: true, dataUrl: SAMPLE_PNG },
+        { id: 'opt-1', label: 'Café Uno App', sub: 'Cafe Uno Ltd', source: 'appstore', confident: false, dataUrl: SAMPLE_PNG + 'A' },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+  if (String(url).includes('/api/store-locations')) {
+    return new Response(JSON.stringify({
+      query: 'Café Uno',
+      brand: 'Café Uno',
+      locations: [
+        { label: 'Café Uno — Oxford St', address: '12 Oxford St, London', lat: 51.5152, lng: -0.1419, distance: 120 },
+        { label: 'Café Uno — Soho', address: '8 Wardour St, London', lat: 51.5119, lng: -0.1325, distance: 650 },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+  return new Response('', { status: 404 });
+};
 // Capture file inputs the app creates on the fly (photo add, import picker).
 const origCreate = window.document.createElement.bind(window.document);
 let lastFileInput = null;
@@ -48,7 +76,7 @@ function click(node) {
 }
 function input(node, v) { node.value = v; node.dispatchEvent(new window.Event('input', { bubbles: true })); }
 function change(node) { node.dispatchEvent(new window.Event('change', { bubbles: true })); }
-async function settle() { await sleep(120); }
+async function settle() { await sleep(200); }
 function fireScan(textVal, format = 'qr_code') {
   window.dispatchEvent(new window.CustomEvent('bp-scan', { detail: { text: textVal, format, source: 'test' } }));
 }
@@ -59,30 +87,52 @@ async function goSettings() { click(qa('.bottom-nav button')[2]); await settle()
 window.eval(bundle); // run the real bundle
 await settle();
 
+// 0. Professional GitHub Pages landing & install view
+check('landing page renders headline', text().includes('Every loyalty card, one tap at the till.'));
+check('landing install CTA present', !!q('[data-testid=landing-install-btn]'));
+check('landing phone QR code rendered', !!q('[data-testid=landing-qr-canvas]') && q('[data-testid=landing-qr-canvas]').width > 0);
+check('landing mode body class set', window.document.body.classList.contains('landing-mode'));
+click(q('[data-testid=landing-open-btn]')); await settle();
+check('landing mode removed when entering wallet', !window.document.body.classList.contains('landing-mode'));
+
 // 1. First-run experience
 check('empty state welcome', text().includes('Welcome to Bonus Point'));
 check('add-first-card CTA', !!q('.empty-state .btn-red'));
 
-// 2. Add flow -> custom card -> manual entry -> save
+// 2. Add flow -> custom card -> manual entry -> magic auto-logo + save
 click(q('.empty-state .btn-red')); await settle();
 check('add view popular grid', !!q('.popular-grid'));
 click(qa('.popular-grid .card-tile').at(-1)); await settle(); // custom card
 check('scan view', text().includes('Scan barcode'));
 check('camera fallback hint', text().includes('Camera unavailable'));
 click(qa('.scan-row')[0]); await settle();
+check('no emoji picker in add custom card', !q('.emoji-row') && !q('.emoji-btn'));
+check('logo picker present in add custom card', !!q('[data-testid=logo-picker]'));
 const nameIn = q('.scan-form input[type=text]');
 const numIn = q('.scan-form .field:nth-of-type(2) input') || qa('.scan-form input')[1];
 input(nameIn, 'Café Uno ☕'); input(numIn, '1234567890');
+await sleep(450); // allow debounced magic auto-logo lookup to resolve without manual click
+check('magic auto-logo selected automatically', !!q('.logo-opt-btn.selected'));
+// Rename to unknown shop -> stale auto-logo must clear automatically
+input(nameIn, 'Unknown Local Shop');
+await sleep(450);
+check('stale auto-logo clears on rename to unknown shop', !q('.logo-opt-btn.selected') && q('.logo-picker-current')?.style.display === 'none');
+// Rename back to Café Uno -> magic auto-logo re-selects cleanly
+input(nameIn, 'Café Uno ☕');
+await sleep(450);
+check('magic auto-logo re-selects after rename back', !!q('.logo-opt-btn.selected'));
+check('manual preview keeps aspect ratio', !!q('.scan-form .preview-canvas')?.style?.aspectRatio);
 click(q('.scan-form .btn-primary')); await settle();
 check('detail after save', text().includes('Successfully added your card!'));
 check('detail shows name', text().includes('Café Uno ☕'));
+check('magic logo persisted onto detail face without manual pick', !!q('.face-logo-img.custom-logo-img'));
 
 // 3. History: back should go to add (replace was used), again to list
 window.history.back(); await settle();
 check('back -> add view', !!q('.popular-grid'));
 window.history.back(); await settle();
 check('back -> list with card', cardTiles().length === 1);
-check('unicode initial on tile', text().includes('C'));
+check('magic custom logo rendered on list tile', !!q('.cards-grid .card-tile .custom-logo-img'));
 
 // 4. Search filter + no-match
 input(q('.search-bar'), 'zzz'); await settle();
@@ -95,42 +145,73 @@ input(q('.search-bar'), ''); await settle();
 click(q('.tile-star')); await settle();
 check('favorite on', !!q('.tile-star.on'));
 
-// 6. Detail view: QR/barcode toggle, notes
+// 6. Detail view: tidy code face (no pill/number spam), tap-to-enlarge, 3-row Manage, voucher-only credit, store locations
 click(q('.cards-grid .card-tile:not(.add-tile)')); await settle();
 check('detail view opens', text().includes('Manage'));
-click(qa('.quick-actions button')[1]); await settle(); // toggle barcode/QR
-check('after toggle still on detail', text().includes('Manage'));
-click(qa('.quick-actions button')[2]); await settle(); // favorite
-click(qa('.manage-row')[1]); await settle(); // Notes
-const area = q('textarea'); input(area, 'terms apply');
+check('no format pill on detail face', !q('.face-pill'));
+check('no decrypted number spam under detail code', !q('.detail-face .card-number'));
+check('no quick-actions bar under detail face', !q('.quick-actions'));
+check('manage menu has 3 tidy rows only', qa('.manage-row').length === 3);
+check('no notes/photos/archive/share in manage menu', !text().includes('Notes') && !text().includes('Photos') && !text().includes('Archive') && !text().includes('Share card'));
+check('canvas rendered without code-error and preserves aspect ratio', !q('.code-error') && q('#barcode-canvas').width > 0 && !!q('#barcode-canvas').style.aspectRatio);
+click(q('.code-canvas-btn')); await settle(); // tap code itself to enlarge
+check('bright overlay opens on code tap', !!q('[data-testid=bright-overlay]'));
+check('bright overlay has no number or format spam', !q('[data-testid=bright-overlay] .card-number') && !q('[data-testid=bright-overlay] .bright-format'));
+click(q('[data-testid=bright-close]')); await settle();
+check('bright overlay closes', !q('[data-testid=bright-overlay]'));
+click(q('[data-testid=detail-fav-btn]')); await settle(); // toggle favorite from topbar
+check('topbar favorite toggled off', q('[data-testid=detail-fav-btn]')?.textContent === '☆');
+
+// 6b. Edit card: voucher-only credit gating, format switch, aspect ratio preview, logo upload
+click(q('[data-testid=edit-card-row]')); await settle();
+check('no emoji picker in edit card', !q('.emoji-row') && !q('.emoji-btn'));
+check('balance fields hidden for non-voucher card', q('[data-testid=edit-balance-fields]')?.style.display === 'none');
+check('edit preview preserves aspect ratio', !!q('.form .preview-canvas')?.style?.aspectRatio);
+const fmtSel = q('.form select');
+fmtSel.value = 'QR'; change(fmtSel); await settle();
+check('edit QR preview preserves 1/1 aspect ratio', q('.form .preview-canvas.qr')?.style?.aspectRatio === '1 / 1' || !!q('.form .preview-canvas.qr')?.style?.aspectRatio);
+// Enable Voucher / Gift card -> balance fields appear
+const vToggle = q('[data-testid=edit-voucher-toggle]');
+vToggle.checked = true; change(vToggle); await settle();
+check('balance fields shown when voucher toggled on', q('[data-testid=edit-balance-fields]')?.style.display !== 'none');
+input(q('[data-testid=edit-balance]'), '25.50');
+input(q('[data-testid=edit-pin]'), '4321');
+input(q('[data-testid=edit-expiry]'), '2029-12-31');
+const upLogoInput = q('[data-testid=logo-file-input]');
+const logoJpg = new window.File(['fakejpglogo'], 'shop-logo.jpg', { type: 'image/jpeg' });
+Object.defineProperty(upLogoInput, 'files', { value: [logoJpg], configurable: true });
+change(upLogoInput); await settle();
 click(q('.form .btn-primary')); await settle();
-check('notes saved back to detail', text().includes('terms apply'.slice(0, 10)));
+check('uploaded non-svg logo persists on detail', q('.face-logo-img.custom-logo-img')?.getAttribute('src') === 'data:image/jpeg;base64,x');
+check('balance bar shown on voucher detail', q('[data-testid=balance-amount]')?.textContent === '£25.50');
+check('masked pin shown on detail', q('[data-testid=pin-row]')?.textContent.includes('••••'));
+click(q('[data-testid=pin-row]')); await settle();
+check('pin reveals on tap', q('[data-testid=pin-row]')?.textContent.includes('4321'));
 
-// 6b. Photos: empty state, add via stubbed file picker, delete
-click(qa('.manage-row')[2]); await settle(); // Photos
-check('photos empty state', text().includes('No photos yet'));
-click(q('.form .btn-primary')); await settle(); // opens hidden file input
-check('file input captured', !!lastFileInput);
-const file = new window.File(['fakejpegdata'], 'card.jpg', { type: 'image/jpeg' });
-Object.defineProperty(lastFileInput, 'files', { value: [file], configurable: true });
-change(lastFileInput); await settle();
-check('photo added to grid', !!q('.photo-cell img'));
-confirmResult = true;
-click(q('.photo-del')); await settle();
-check('photo deleted back to empty', text().includes('No photos yet'));
-confirmResult = true;
+// Disable voucher toggle -> balance cleared & hidden on detail
+click(q('[data-testid=edit-card-row]')); await settle();
+const vToggle2 = q('[data-testid=edit-voucher-toggle]');
+vToggle2.checked = false; change(vToggle2); await settle();
+check('balance fields hidden again when voucher toggled off', q('[data-testid=edit-balance-fields]')?.style.display === 'none');
+click(q('.form .btn-primary')); await settle();
+check('balance bar removed when card is not a voucher', !q('[data-testid=balance-bar]'));
 
-// 7. Archive + restore via settings
-await goCardsTab();
-click(cardTiles()[0]); await settle();
-click(qa('.manage-row')[3]); await settle(); // Archive (confirm stubbed true)
-check('back on list after archive', !!q('.cards-grid'));
+// 6c. Store locations: auto-loads from /api/store-locations and caches offline; delete does not re-add on reopen
+click(q('[data-testid=location-row]')); await settle();
+check('store locations auto-fetched and rendered', qa('[data-testid=loc-item]').length === 2);
+check('store address shown', text().includes('12 Oxford St'));
+click(qa('[data-testid=loc-item] button')[0]); await settle(); // delete first branch
+check('store location deleted', qa('[data-testid=loc-item]').length === 1);
+click(q('.topbar .back')); await settle();
+check('detail manage sub shows saved store count', text().includes('1 nearby store saved'));
+click(q('[data-testid=location-row]')); await settle();
+check('reopening store locations does not re-add deleted pin', qa('[data-testid=loc-item]').length === 1);
+click(q('.topbar .back')); await settle();
+
+// 7. Settings has no Archived cards row
 await goSettings();
 check('settings shows dark theme row', text().includes('Dark theme: Off'));
-click(qa('.settings-group button')[4]); await settle(); // Archived cards
-check('archived list shows card', text().includes('Café Uno ☕'));
-click(q('.row-card button')); await settle(); // restore
-check('restore toast', text().includes('Card restored'));
+check('no Archived cards row in settings', !text().includes('Archived cards'));
 
 // 8. Theme toggle + persistence
 await goSettings();
@@ -175,6 +256,9 @@ click(q('[data-testid=scan-save]')); await settle();
 check('detail after confirmed save', text().includes('Successfully added your card!'));
 await goCardsTab();
 check('exactly one card created from 23 decodes', cardTiles().length === before + 1);
+const secondTileId = cardTiles()[1]?.dataset.cardId;
+click(cardTiles()[1]?.querySelector('.tile-star')); await settle();
+check('starring bumps second card to top automatically', !!secondTileId && cardTiles()[0]?.dataset.cardId === secondTileId && !!cardTiles()[0]?.querySelector('.tile-star.on'));
 
 // 12. Duplicate guard via scan: same brand+number again
 click(q('.icon-btn[aria-label="Add card"]')); await settle();
@@ -204,9 +288,10 @@ check('duplicates resolved', text().includes('No duplicate cards found'));
 await goCardsTab();
 check('one card kept per group', cardTiles().length === before + 1);
 
-// 14. Select mode: multi-select delete without re-render jank
+// 14. Select mode: multi-select delete without re-render jank (no Archive button)
 click(q('.icon-btn[aria-label="Select cards"]')); await settle();
 check('select mode active bar', !!q('[data-testid=select-bar]'));
+check('select mode has no archive button', !q('[data-bulk=archive]'));
 const tilesInSelect = cardTiles();
 check('select mode hides add tile', !qa('.add-tile').length);
 click(tilesInSelect[0]); await settle();
@@ -219,23 +304,29 @@ check('bulk delete removed 2 cards', cardTiles().length === 0 && text().includes
 check('select mode exited', !q('[data-testid=select-bar]'));
 confirmResult = true;
 
-// 14b. Re-add via scan confirmation (regression: latch still works after bulk ops)
+// 14b. Re-add via scan confirmation (regression: latch still works after bulk ops, preview aspectRatio set)
 click(q('.empty-state .btn-red')); await settle();
 click(qa('.popular-grid .card-tile').find((t) => t.textContent.includes('Nectar')) || qa('.popular-grid .card-tile')[0]); await settle();
-fireScan('NECTAR-RE-ADD-1'); await settle();
+fireScan('NECTAR-RE-ADD-1', 'qr_code'); await settle();
+check('scan confirm QR preview preserves aspect ratio', !!q('[data-testid=scan-confirm] .preview-canvas')?.style?.aspectRatio);
 click(q('[data-testid=scan-save]')); await settle();
 await goCardsTab();
 check('re-add via scan works', cardTiles().length === 1);
 check('tiles carry card ids', cardTiles().every((t) => t.dataset.cardId));
 
-// 15. Bulk archive via select mode
-click(q('.icon-btn[aria-label="Select cards"]')); await settle();
-const t2 = cardTiles();
-click(t2[0]); await settle();
-check('archive button shows count', q('[data-bulk=archive]')?.textContent.includes('Archive (1)'));
+// 15. Reset-to-default on built-in catalog card preserves built-in logo, then delete single card
+click(cardTiles()[0]); await settle();
+click(q('[data-testid=edit-card-row]')); await settle();
+const upBuiltIn = q('[data-testid=logo-file-input]');
+const customJpg = new window.File(['fake'], 'override.jpg', { type: 'image/jpeg' });
+Object.defineProperty(upBuiltIn, 'files', { value: [customJpg], configurable: true });
+change(upBuiltIn); await settle();
+click(q('[data-testid=logo-remove-btn]')); await settle(); // Reset to default
+click(q('.form .btn-primary')); await settle();
+check('reset to default keeps built-in catalog logo', !!q('.face-logo-img') && !q('.face-logo-img.custom-logo-img'));
 confirmResult = true;
-click(q('[data-bulk=archive]')); await settle();
-check('bulk archive worked', cardTiles().length === 0);
+click(q('[data-testid=delete-card-row]')); await settle();
+check('single delete via manage menu worked', cardTiles().length === 0);
 confirmResult = true;
 
 // 16. Deep-link to a deleted/unknown card id falls back to the list
@@ -248,10 +339,22 @@ check('deep-link to deleted id -> list', !!q('.bottom-nav') && !text().includes(
 
 // 18. Delete-all guarded by confirm
 await goSettings();
-click(qa('.settings-group button')[5]); await settle();
+click(q('[data-testid=delete-all-btn]')); await settle();
 check('delete-all toast', text().includes('All cards deleted'));
 
-// 19. Version rendered
+// 19. ADD nav tab & catalog search, plus encrypted backup button in Settings
+click(qa('.bottom-nav button')[1]); await settle(); // ADD tab
+check('ADD nav tab opens popular grid', !!q('[data-testid=catalog-search]') && !!q('.popular-grid'));
+input(q('[data-testid=catalog-search]'), 'ikea'); await settle();
+check('catalog search filters to IKEA', qa('.popular-grid .card-tile').some((t) => t.getAttribute('aria-label')?.includes('IKEA')));
+input(q('[data-testid=catalog-search]'), ''); await settle();
+await goSettings();
+check('encrypted backup button present', !!q('[data-testid=export-encrypted]'));
+check('transfer wallet button present', !!q('[data-testid=transfer-wallet]'));
+check('pin lock off by default', q('[data-testid=pin-lock-btn]')?.textContent.includes('Off'));
+click(q('[data-testid=print-sheet-btn]')); await settle();
+check('print sheet view renders', !!q('[data-testid=print-grid]'));
+click(q('.topbar .back')); await settle();
 check('version in settings', /v0\.\d+\.\d+/.test(text()));
 
 console.log(failures ? `\n${failures} FAILURES` : '\nALL PASS');

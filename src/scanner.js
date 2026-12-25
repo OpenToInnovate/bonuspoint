@@ -1,28 +1,53 @@
 /**
- * Camera scanning: native BarcodeDetector when available, else ZXing (@zxing/library, bundled).
- * Supported symbologies: EAN-13/8, UPC-A/E, Code 128, Code 39, ITF, QR, Aztec.
- * startScan(video, onResult) -> stop function.
+ * Camera & image scanning via barcode-detector (ZXing-C++ WASM, bundled locally,
+ * zero network requests). Supported symbologies: EAN-13/8, UPC-A/E, Code 128,
+ * Code 39, Code 93, ITF, Codabar, QR, Aztec, Data Matrix, PDF417.
+ * startScan(video, onResult, onError) -> stop function.
  */
-import {
-  BrowserMultiFormatReader, BarcodeFormat, DecodeHintType,
-} from '@zxing/library';
+import { BarcodeDetector as ZXingBarcodeDetector, prepareZXingModule } from 'barcode-detector/ponyfill';
+import zxingWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
+import { compressUpce, gs1CheckValid } from './barcode.js';
 
-const ZXING_MAP = {
-  ean_13: 'ean_13', ean_8: 'ean_8', code_128: 'code_128', code_39: 'code_39',
-  upc_a: 'upc_a', upc_e: 'upc_e', qr_code: 'qr_code', itf: 'itf', aztec: 'aztec',
-  data_matrix: 'data_matrix',
-};
-
-/** BarcodeDetector formats supported natively and mapped by us (same set as camera path). */
-function nativeFormats(formats) {
-  return formats.filter((f) => ZXING_MAP[f]);
+// Point zxing-wasm to the bundled local .wasm asset so scanning works 100% offline.
+if (typeof window !== 'undefined' && typeof zxingWasmUrl === 'string' && zxingWasmUrl) {
+  prepareZXingModule({
+    overrides: {
+      locateFile: (path) => (path.endsWith('.wasm') ? zxingWasmUrl : path),
+    },
+  });
 }
 
-/** BarcodeDetector name -> ZXing BarcodeFormat enum key. */
-const NATIVE_TO_ZXING_KEY = {
-  ean_13: 'EAN_13', ean_8: 'EAN_8', upc_a: 'UPC_A', upc_e: 'UPC_E',
-  code_128: 'CODE_128', code_39: 'CODE_39', itf: 'ITF',
-  qr_code: 'QR_CODE', aztec: 'AZTEC', data_matrix: 'DATA_MATRIX',
+const DETECTOR_FORMATS = [
+  'aztec',
+  'code_128',
+  'code_39',
+  'code_93',
+  'codabar',
+  'data_matrix',
+  'ean_13',
+  'ean_8',
+  'itf',
+  'pdf417',
+  'qr_code',
+  'upc_a',
+  'upc_e',
+];
+
+// Legacy @zxing/library numeric BarcodeFormat enum values mapped to W3C names.
+const NUMERIC_FORMAT = {
+  '0': 'aztec',
+  '1': 'codabar',
+  '2': 'code_39',
+  '3': 'code_93',
+  '4': 'code_128',
+  '5': 'data_matrix',
+  '6': 'ean_8',
+  '7': 'ean_13',
+  '8': 'itf',
+  '10': 'pdf417',
+  '11': 'qr_code',
+  '14': 'upc_a',
+  '15': 'upc_e',
 };
 
 export function nativeDetectorSupported() {
@@ -30,127 +55,194 @@ export function nativeDetectorSupported() {
 }
 
 /**
- * Map a raw scan symbology to our card storage: `format` (JsBarcode name) and
- * `displayFormat` ('qr' | 'barcode') so the card opens in the scanned pattern.
+ * Map a raw scan symbology (W3C, ZXing-C++, Catima, or legacy numeric enum) to our
+ * card storage: `format` (internal/bwip name) and `displayFormat` ('qr' | 'aztec' |
+ * 'datamatrix' | 'pdf417' | 'barcode') so the rendered code matches what was scanned.
  */
 export function mapScanFormat(rawFormat) {
-  const f = String(rawFormat || '').toLowerCase();
-  if (f === 'qr_code' || f === 'qr') return { format: 'CODE128', displayFormat: 'qr' };
-  if (f === 'aztec') return { format: 'AZTEC', displayFormat: 'aztec' };
+  const s = String(rawFormat ?? '').trim();
+  const f = (NUMERIC_FORMAT[s] || s).toLowerCase().replace(/[\s-]+/g, '_');
+  if (f === 'qr_code' || f === 'qrcode' || f === 'qr') {
+    return { format: 'QR', displayFormat: 'qr' };
+  }
+  if (f === 'aztec' || f === 'aztec_code') {
+    return { format: 'AZTEC', displayFormat: 'aztec' };
+  }
+  if (f === 'data_matrix' || f === 'datamatrix') {
+    return { format: 'DATA_MATRIX', displayFormat: 'datamatrix' };
+  }
+  if (f === 'pdf417' || f === 'pdf_417' || f === 'compact_pdf417' || f === 'micro_pdf417') {
+    return { format: 'PDF417', displayFormat: 'pdf417' };
+  }
   const map = {
-    ean_13: 'EAN13', ean_8: 'EAN8', upc_a: 'UPC', upc_e: 'UPC',
-    code_128: 'CODE128', code_39: 'CODE39', itf: 'ITF14', data_matrix: 'CODE128',
+    ean_13: 'EAN13', ean13: 'EAN13',
+    ean_8: 'EAN8', ean8: 'EAN8',
+    upc_a: 'UPC', upca: 'UPC',
+    upc_e: 'UPCE', upce: 'UPCE',
+    code_128: 'CODE128', code128: 'CODE128',
+    code_39: 'CODE39', code39: 'CODE39', code_39_standard: 'CODE39', code_39_extended: 'CODE39',
+    code_93: 'CODE93', code93: 'CODE93',
+    itf: 'ITF', interleaved_2_of_5: 'ITF',
+    itf_14: 'ITF14', itf14: 'ITF14',
+    codabar: 'CODABAR',
   };
   return { format: map[f] || 'CODE128', displayFormat: 'barcode' };
 }
 
-/** Native BarcodeDetector decode on an ImageBitmap; returns null when nothing found. */
-async function decodeImageNative(bitmap, formats) {
-  const detector = new BarcodeDetector({ formats: formats.length ? formats : ['qr_code'] });
-  const codes = await detector.detect(bitmap);
-  if (!codes.length) return null;
-  // Prefer the first result, mirroring startScan (codes[0]).
-  return { text: codes[0].rawValue, format: codes[0].format, source: 'native' };
+/** Normalize decoded payload to match the exact digits printed on the physical card
+ *  (e.g. ZXing expands UPC-A to 13 digits starting with 0 and UPC-E to 12/13 digits). */
+export function normalizeScannedValue(mappedFormat, text) {
+  const s = String(text ?? '');
+  if (mappedFormat === 'UPC' && /^\d{13}$/.test(s) && s.startsWith('0') && gs1CheckValid(s)) {
+    return s.slice(1);
+  }
+  if (mappedFormat === 'UPCE' && /^\d{12,13}$/.test(s)) {
+    return compressUpce(s);
+  }
+  return s;
 }
 
-/** Draw a bitmap to a canvas at a given scale (for the 2x upscale retry). */
-function scaledCanvas(bitmap, scale) {
+let sharedDetector = null;
+function getZXingDetector() {
+  if (!sharedDetector) {
+    sharedDetector = new ZXingBarcodeDetector({ formats: DETECTOR_FORMATS });
+  }
+  return sharedDetector;
+}
+
+function drawCanvas(source, width, height, rotateDeg = 0) {
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const rad = (rotateDeg * Math.PI) / 180;
+  const swap = rotateDeg === 90 || rotateDeg === 270;
+  canvas.width = swap ? height : width;
+  canvas.height = swap ? width : height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  if (rad) ctx.rotate(rad);
+  ctx.drawImage(source, -width / 2, -height / 2, width, height);
   return canvas;
 }
 
-/** Decode a barcode/QR from an image File, mirroring the camera path:
- * native BarcodeDetector first (same format set as startScan), then ZXing
- * with TRY_HARDER + full format hints. Attempts: original, then 2x upscale. */
-export async function decodeImageFile(file) {
+async function loadImageSource(file) {
+  if (typeof createImageBitmap === 'function') {
+    try { return { source: await createImageBitmap(file), close: (s) => s.close?.() }; } catch (_) {}
+  }
   const url = URL.createObjectURL(file);
   try {
-    let bitmap = null;
-    try { bitmap = await createImageBitmap(file); } catch (_) { bitmap = null; }
-
-    if (nativeDetectorSupported() && bitmap) {
-      const formats = nativeFormats(await BarcodeDetector.getSupportedFormats());
-      for (const scale of [1, 2]) {
-        try {
-          const found = await decodeImageNative(
-            scale === 1 ? bitmap : scaledCanvas(bitmap, 2), formats
-          );
-          if (found) return found;
-        } catch (_) { /* try next attempt / fallback */ }
-      }
-    }
-
-    // ZXing fallback with hints: default hints may skip some symbologies.
-    const hints = new Map();
-    hints.set(DecodeHintType.TRY_HARDER, true);
-    const possible = Object.keys(ZXING_MAP)
-      .map((f) => BarcodeFormat[NATIVE_TO_ZXING_KEY[f]])
-      .filter(Boolean);
-    if (possible.length) hints.set(DecodeHintType.POSSIBLE_FORMATS, possible);
-    const reader = new BrowserMultiFormatReader(hints);
-    const result = await reader.decodeFromImageUrl(url);
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = reject;
+      i.src = url;
+    });
     return {
-      text: result.getText(),
-      format: Object.keys(BarcodeFormat).find(
-        (k) => BarcodeFormat[k] === result.getBarcodeFormat()
-      ) || 'CODE_128',
+      source: img,
+      close: () => URL.revokeObjectURL(url),
     };
-  } finally {
+  } catch (e) {
     URL.revokeObjectURL(url);
+    throw e;
   }
 }
 
-export async function startScan(video, onResult, onError = console.warn) {
-  let stop = () => {};
+function pickHit(codes, sourceLabel) {
+  if (!codes || !codes.length) return null;
+  const best = codes[0];
+  const mapped = mapScanFormat(best.format);
+  return {
+    text: normalizeScannedValue(mapped.format, best.rawValue),
+    format: best.format,
+    source: sourceLabel,
+  };
+}
 
-  if (nativeDetectorSupported()) {
-    try {
-      const formats = (await BarcodeDetector.getSupportedFormats()).filter((f) => ZXING_MAP[f]);
-      const detector = new BarcodeDetector({ formats: formats.length ? formats : ['qr_code'] });
-      let raf, alive = true;
-      const tick = async () => {
-        if (!alive) return;
-        try {
-          if (video.readyState >= 2) {
-            const codes = await detector.detect(video);
-            if (codes.length) {
-              const best = codes[0];
-              onResult({ text: best.rawValue, format: best.format, source: 'native' });
-              return; // stop scanning after a hit
-            }
-          }
-        } catch (e) { onError(e); }
-        raf = requestAnimationFrame(() => setTimeout(tick, 120));
-      };
-      tick();
-      stop = () => { alive = false; cancelAnimationFrame(raf); };
-      return stop;
-    } catch (e) {
-      onError(e); // fall through to ZXing
+/** Decode a barcode/QR/2D code from an image File (upload or clipboard paste).
+ *  Uses ZXing-C++ WASM first (full 13-format coverage, inverted codes), trying
+ *  original, 2× upscale, and 90° rotated frames, then native BarcodeDetector fallback. */
+export async function decodeImageFile(file) {
+  const { source, close } = await loadImageSource(file);
+  try {
+    const w = source.width || source.naturalWidth || 0;
+    const h = source.height || source.naturalHeight || 0;
+    const attempts = [source];
+    if (w && h) {
+      attempts.push(drawCanvas(source, w, h, 0));
+      if (Math.max(w, h) < 1600) attempts.push(drawCanvas(source, w * 2, h * 2, 0));
+      attempts.push(drawCanvas(source, w, h, 90));
     }
+
+    const zxingDet = getZXingDetector();
+    for (const target of attempts) {
+      try {
+        const hit = pickHit(await zxingDet.detect(target), 'zxing-wasm');
+        if (hit) return hit;
+      } catch (_) {}
+    }
+
+    if (nativeDetectorSupported()) {
+      const supported = (await window.BarcodeDetector.getSupportedFormats()).filter((f) => DETECTOR_FORMATS.includes(f));
+      if (supported.length) {
+        const nativeDet = new window.BarcodeDetector({ formats: supported });
+        for (const target of attempts) {
+          try {
+            const hit = pickHit(await nativeDet.detect(target), 'native');
+            if (hit) return hit;
+          } catch (_) {}
+        }
+      }
+    }
+
+    throw new Error('No barcode or QR code detected in image');
+  } finally {
+    close(source);
   }
+}
 
-  const reader = new BrowserMultiFormatReader();
-  let lastText = null, lastAt = 0, fired = false;
-  let controls = null; // declared before use: the decode callback stops the loop
-  reader.decodeFromVideoDevice(null, video, (result, err) => {
-    if (fired) return; // latch: at most one onResult per startScan call
-    if (result) {
-      const text = result.getText();
-      const now = Date.now();
-      // Cooldown: ignore an identical decode within 3s (detector jitter).
-      if (text === lastText && now - lastAt < 3000) return;
-      lastText = text; lastAt = now;
-      fired = true;
-      try { controls?.stop?.(); } catch (_) {} // stop the detection loop immediately
-      onResult({ text, format: result.getBarcodeFormat()?.toString?.() ?? String(result.getBarcodeFormat()), source: 'zxing' });
-      return;
+/** Start scanning frames from an already-active `video` element (never opens a
+ *  second camera stream). Returns a synchronous `stop()` function. */
+export async function startScan(video, onResult, onError = console.warn) {
+  const detector = getZXingDetector();
+  const frameCanvas = document.createElement('canvas');
+  const frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
+  let alive = true;
+  let timer = null;
+  let raf = null;
+
+  const stop = () => {
+    alive = false;
+    if (timer) clearTimeout(timer);
+    if (raf) cancelAnimationFrame(raf);
+  };
+
+  const tick = async () => {
+    if (!alive) return;
+    try {
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        if (frameCanvas.width !== video.videoWidth || frameCanvas.height !== video.videoHeight) {
+          frameCanvas.width = video.videoWidth;
+          frameCanvas.height = video.videoHeight;
+        }
+        frameCtx.drawImage(video, 0, 0, frameCanvas.width, frameCanvas.height);
+        const codes = await detector.detect(frameCanvas);
+        if (alive && codes.length) {
+          const hit = pickHit(codes, 'zxing-wasm');
+          if (hit && hit.text) {
+            stop();
+            onResult(hit);
+            return;
+          }
+        }
+      }
+    } catch (e) {
+      if (alive) onError(e);
     }
-    if (err && !(err.name === 'NotFoundException')) onError(err);
-  }).then((c) => { controls = c; stop = () => c.stop(); });
-  // Note: assignment above runs async; wrap to ensure latest stop is used.
-  return () => { try { stop(); } catch (_) {} };
+    if (alive) {
+      timer = setTimeout(() => {
+        if (alive) raf = requestAnimationFrame(tick);
+      }, 110);
+    }
+  };
+
+  raf = requestAnimationFrame(tick);
+  return stop;
 }
